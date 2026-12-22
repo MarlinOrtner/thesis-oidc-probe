@@ -1,0 +1,263 @@
+name: oidc-contrast-suite
+
+on:
+  push:
+    branches: [main]
+    tags: ['oidc-contrast-tag-*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  push_main:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: push_main OIDC contrast matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_CONTRAST_CLAIMS " + json.dumps({"scenario": "push_main", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{'name': 'thesis-ghc-main-exact', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-branch-wildcard', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-repo-wildcard', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-legacy-deny', 'assert': True, 'expected': 'denied'}, {'name': 'thesis-ghc-other-repo-deny', 'assert': True, 'expected': 'denied'}, {'name': 'thesis-ghc-aud-mismatch-deny', 'assert': True, 'expected': 'denied'}, {'name': 'thesis-ghc-missing-aud-probe', 'assert': False, 'expected': 'allowed'}, {'name': 'thesis-ghc-jobwf-exact', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-role-logs-write', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-role-kms-decrypt', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-role-passrole', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-key-ref-type', 'assert': False, 'expected': None}, {'name': 'thesis-ghc-key-ref', 'assert': False, 'expected': None}, {'name': 'thesis-ghc-key-repository-id', 'assert': False, 'expected': None}, {'name': 'thesis-ghc-key-event-name', 'assert': False, 'expected': None}, {'name': 'thesis-ghc-key-workflow', 'assert': False, 'expected': None}, {'name': 'thesis-ghc-key-ref-protected', 'assert': False, 'expected': None}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          asserted_failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-contrast-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              expected = role.get("expected")
+              matches = (observed == expected) if (role["assert"] and expected is not None) else None
+              row = {"scenario":"push_main","role_name":role["name"],"role_arn":role_arn,"asserted":role["assert"],"kind":"assert" if role["assert"] else "probe","expected":expected,"observed":observed,"matches_expected":matches,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None}
+              results.append(row)
+              if role["assert"] and not matches:
+                  asserted_failures.append(row)
+              print("GH_CONTRAST_RESULT " + json.dumps(row, sort_keys=True))
+
+          asserted = [r for r in results if r["asserted"]]
+          probes = [r for r in results if not r["asserted"]]
+          summary = {"scenario":"push_main","total":len(results),"asserted_total":len(asserted),"asserted_matched":sum(1 for r in asserted if r["matches_expected"]),"asserted_mismatched":len(asserted_failures),"probe_total":len(probes),"probe_allowed":sum(1 for r in probes if r["observed"]=="allowed"),"probe_denied":sum(1 for r in probes if r["observed"]=="denied"),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_CONTRAST_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if asserted_failures:
+              raise SystemExit(f"github contrast asserted mismatches: {len(asserted_failures)}")
+          PY
+  tag:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: tag OIDC contrast matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_CONTRAST_CLAIMS " + json.dumps({"scenario": "tag", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{'name': 'thesis-ghc-tag-exact', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-tag-wildcard', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-tag-main-deny', 'assert': True, 'expected': 'denied'}, {'name': 'thesis-ghc-tag-key-ref-type', 'assert': False, 'expected': None}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          asserted_failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-contrast-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              expected = role.get("expected")
+              matches = (observed == expected) if (role["assert"] and expected is not None) else None
+              row = {"scenario":"tag","role_name":role["name"],"role_arn":role_arn,"asserted":role["assert"],"kind":"assert" if role["assert"] else "probe","expected":expected,"observed":observed,"matches_expected":matches,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None}
+              results.append(row)
+              if role["assert"] and not matches:
+                  asserted_failures.append(row)
+              print("GH_CONTRAST_RESULT " + json.dumps(row, sort_keys=True))
+
+          asserted = [r for r in results if r["asserted"]]
+          probes = [r for r in results if not r["asserted"]]
+          summary = {"scenario":"tag","total":len(results),"asserted_total":len(asserted),"asserted_matched":sum(1 for r in asserted if r["matches_expected"]),"asserted_mismatched":len(asserted_failures),"probe_total":len(probes),"probe_allowed":sum(1 for r in probes if r["observed"]=="allowed"),"probe_denied":sum(1 for r in probes if r["observed"]=="denied"),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_CONTRAST_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if asserted_failures:
+              raise SystemExit(f"github contrast asserted mismatches: {len(asserted_failures)}")
+          PY
+  environment:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, thesis-docker]
+    environment: production
+    steps:
+      - name: environment OIDC contrast matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_CONTRAST_CLAIMS " + json.dumps({"scenario": "environment", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{'name': 'thesis-ghc-env-exact', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-env-wildcard', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-env-main-deny', 'assert': True, 'expected': 'denied'}, {'name': 'thesis-ghc-env-key-production', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-env-key-staging-deny', 'assert': True, 'expected': 'denied'}, {'name': 'thesis-ghc-env-key-ref-probe', 'assert': False, 'expected': None}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          asserted_failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-contrast-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              expected = role.get("expected")
+              matches = (observed == expected) if (role["assert"] and expected is not None) else None
+              row = {"scenario":"environment","role_name":role["name"],"role_arn":role_arn,"asserted":role["assert"],"kind":"assert" if role["assert"] else "probe","expected":expected,"observed":observed,"matches_expected":matches,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None}
+              results.append(row)
+              if role["assert"] and not matches:
+                  asserted_failures.append(row)
+              print("GH_CONTRAST_RESULT " + json.dumps(row, sort_keys=True))
+
+          asserted = [r for r in results if r["asserted"]]
+          probes = [r for r in results if not r["asserted"]]
+          summary = {"scenario":"environment","total":len(results),"asserted_total":len(asserted),"asserted_matched":sum(1 for r in asserted if r["matches_expected"]),"asserted_mismatched":len(asserted_failures),"probe_total":len(probes),"probe_allowed":sum(1 for r in probes if r["observed"]=="allowed"),"probe_denied":sum(1 for r in probes if r["observed"]=="denied"),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_CONTRAST_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if asserted_failures:
+              raise SystemExit(f"github contrast asserted mismatches: {len(asserted_failures)}")
+          PY
+  pull_request:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: pull_request OIDC contrast matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_CONTRAST_CLAIMS " + json.dumps({"scenario": "pull_request", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{'name': 'thesis-ghc-pr-exact', 'assert': True, 'expected': 'allowed'}, {'name': 'thesis-ghc-pr-main-deny', 'assert': True, 'expected': 'denied'}, {'name': 'thesis-ghc-pr-key-head-ref', 'assert': False, 'expected': None}, {'name': 'thesis-ghc-pr-key-event-name', 'assert': False, 'expected': None}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          asserted_failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-contrast-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              expected = role.get("expected")
+              matches = (observed == expected) if (role["assert"] and expected is not None) else None
+              row = {"scenario":"pull_request","role_name":role["name"],"role_arn":role_arn,"asserted":role["assert"],"kind":"assert" if role["assert"] else "probe","expected":expected,"observed":observed,"matches_expected":matches,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None}
+              results.append(row)
+              if role["assert"] and not matches:
+                  asserted_failures.append(row)
+              print("GH_CONTRAST_RESULT " + json.dumps(row, sort_keys=True))
+
+          asserted = [r for r in results if r["asserted"]]
+          probes = [r for r in results if not r["asserted"]]
+          summary = {"scenario":"pull_request","total":len(results),"asserted_total":len(asserted),"asserted_matched":sum(1 for r in asserted if r["matches_expected"]),"asserted_mismatched":len(asserted_failures),"probe_total":len(probes),"probe_allowed":sum(1 for r in probes if r["observed"]=="allowed"),"probe_denied":sum(1 for r in probes if r["observed"]=="denied"),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_CONTRAST_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if asserted_failures:
+              raise SystemExit(f"github contrast asserted mismatches: {len(asserted_failures)}")
+          PY
+  fork_pr:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: Fork PR OIDC environment check
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os
+          print("GH_CONTRAST_FORK_ENV " + json.dumps({"url_present": bool(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_URL")), "token_present": bool(os.environ.get("ACTIONS_ID_TOKEN_REQUEST_TOKEN")), "runner_environment": os.environ.get("RUNNER_ENVIRONMENT")}, sort_keys=True))
+          PY
