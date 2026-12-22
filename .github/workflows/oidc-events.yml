@@ -1,0 +1,103 @@
+name: oidc-events-probe
+
+on:
+  push:
+    branches: [main]
+    tags: ['oidc-live-tag-*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  push_claims:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: Push claims probe
+        shell: bash
+        env:
+          PROBE_JOB: push_claims
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_CLAIMS " + json.dumps({"job": os.environ["PROBE_JOB"], **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          PY
+  tag_claims:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: Tag claims probe
+        shell: bash
+        env:
+          PROBE_JOB: tag_claims
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_CLAIMS " + json.dumps({"job": os.environ["PROBE_JOB"], **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          PY
+  pr_claims:
+    if: github.event_name == 'pull_request'
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: PR claims probe
+        shell: bash
+        env:
+          PROBE_JOB: pr_claims
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_CLAIMS " + json.dumps({"job": os.environ["PROBE_JOB"], **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          PY
+  env_claims:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, thesis-docker]
+    environment: production
+    steps:
+      - name: Environment claims probe
+        shell: bash
+        env:
+          PROBE_JOB: env_claims
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.request
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_CLAIMS " + json.dumps({"job": os.environ["PROBE_JOB"], **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          PY
