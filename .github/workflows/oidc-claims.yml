@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   claims:
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, thesis-docker]
     steps:
       - name: Request OIDC token and print selected claims
         shell: bash
