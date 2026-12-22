@@ -1,0 +1,239 @@
+name: oidc-events-matrix
+
+on:
+  push:
+    branches: [main]
+    tags: ['oidc-live-tag-*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  push_matrix:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/')
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: push_main OIDC matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_MATRIX_CLAIMS " + json.dumps({"scenario": "push_main", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{"name": "thesis-ghe-main-exact", "expected": "allowed"}, {"name": "thesis-ghe-main-refprotected-true", "expected": "allowed"}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-events-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              ok = observed == role["expected"]
+              row = {"scenario":"push_main","role_name":role["name"],"role_arn":role_arn,"expected":role["expected"],"observed":observed,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None,"matches_expected":ok}
+              results.append(row)
+              if not ok: failures.append(row)
+              print("GH_EVENT_MATRIX_RESULT " + json.dumps(row, sort_keys=True))
+
+          summary = {"scenario":"push_main","total":len(results),"matched":len(results)-len(failures),"mismatched":len(failures),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_EVENT_MATRIX_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if failures:
+              raise SystemExit(f"github event matrix mismatches: {len(failures)}")
+          PY
+
+  tag_matrix:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: tag OIDC matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_MATRIX_CLAIMS " + json.dumps({"scenario": "tag", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{"name": "thesis-ghe-tag-exact", "expected": "allowed"}, {"name": "thesis-ghe-tag-main-deny", "expected": "denied"}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-events-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              ok = observed == role["expected"]
+              row = {"scenario":"tag","role_name":role["name"],"role_arn":role_arn,"expected":role["expected"],"observed":observed,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None,"matches_expected":ok}
+              results.append(row)
+              if not ok: failures.append(row)
+              print("GH_EVENT_MATRIX_RESULT " + json.dumps(row, sort_keys=True))
+
+          summary = {"scenario":"tag","total":len(results),"matched":len(results)-len(failures),"mismatched":len(failures),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_EVENT_MATRIX_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if failures:
+              raise SystemExit(f"github event matrix mismatches: {len(failures)}")
+          PY
+
+  pr_matrix:
+    if: github.event_name == 'pull_request'
+    runs-on: [self-hosted, thesis-docker]
+    steps:
+      - name: pull_request OIDC matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_MATRIX_CLAIMS " + json.dumps({"scenario": "pull_request", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{"name": "thesis-ghe-pr-exact", "expected": "allowed"}, {"name": "thesis-ghe-pr-main-deny", "expected": "denied"}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-events-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              ok = observed == role["expected"]
+              row = {"scenario":"pull_request","role_name":role["name"],"role_arn":role_arn,"expected":role["expected"],"observed":observed,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None,"matches_expected":ok}
+              results.append(row)
+              if not ok: failures.append(row)
+              print("GH_EVENT_MATRIX_RESULT " + json.dumps(row, sort_keys=True))
+
+          summary = {"scenario":"pull_request","total":len(results),"matched":len(results)-len(failures),"mismatched":len(failures),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_EVENT_MATRIX_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if failures:
+              raise SystemExit(f"github event matrix mismatches: {len(failures)}")
+          PY
+
+  env_matrix:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: [self-hosted, thesis-docker]
+    environment: production
+    steps:
+      - name: environment OIDC matrix
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import base64, json, os, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
+          url = os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"]
+          req_token = os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"]
+          sep = "&" if "?" in url else "?"
+          req = urllib.request.Request(url + sep + "audience=sts.amazonaws.com", headers={"Authorization": f"Bearer {req_token}", "Accept": "application/json"})
+          with urllib.request.urlopen(req, timeout=30) as resp:
+              token = json.load(resp)["value"]
+          payload = token.split(".")[1] + "=" * (-len(token.split(".")[1]) % 4)
+          claims = json.loads(base64.urlsafe_b64decode(payload))
+          keys = ["iss","aud","sub","ref","ref_type","ref_protected","event_name","workflow","job_workflow_ref","environment","runner_environment","repository","repository_id","repository_owner_id","head_ref","base_ref","sha"]
+          print("GH_EVENT_MATRIX_CLAIMS " + json.dumps({"scenario": "environment", **{k: claims.get(k) for k in keys}}, sort_keys=True))
+          roles = [{"name": "thesis-ghe-env-exact", "expected": "allowed"}, {"name": "thesis-ghe-env-main-deny", "expected": "denied"}, {"name": "thesis-ghe-env-wildcard", "expected": "allowed"}, {"name": "thesis-ghe-env-claim-key", "expected": "allowed"}]
+
+          def find_text(root, name):
+              for el in root.iter():
+                  if el.tag.split("}")[-1] == name:
+                      return el.text
+              return None
+
+          endpoint = "https://sts.eu-north-1.amazonaws.com/"
+          results = []
+          failures = []
+          for role in roles:
+              role_arn = f"arn:aws:iam::818796663846:role/{role['name']}"
+              data = urllib.parse.urlencode({"Action":"AssumeRoleWithWebIdentity","Version":"2011-06-15","RoleArn":role_arn,"RoleSessionName":"github-events-validation","WebIdentityToken":token}).encode()
+              request = urllib.request.Request(endpoint, data=data, headers={"Content-Type":"application/x-www-form-urlencoded"})
+              status_code = None
+              try:
+                  with urllib.request.urlopen(request, timeout=30) as resp:
+                      status_code = resp.status
+                      body = resp.read()
+              except urllib.error.HTTPError as exc:
+                  status_code = exc.code
+                  body = exc.read()
+              root = ET.fromstring(body)
+              observed = "allowed" if status_code == 200 else "denied"
+              ok = observed == role["expected"]
+              row = {"scenario":"environment","role_name":role["name"],"role_arn":role_arn,"expected":role["expected"],"observed":observed,"http_status":status_code,"assumed_role_arn":find_text(root,"Arn"),"subject":find_text(root,"SubjectFromWebIdentityToken"),"error_code":find_text(root,"Code"),"error_message":(find_text(root,"Message") or "")[:300] or None,"matches_expected":ok}
+              results.append(row)
+              if not ok: failures.append(row)
+              print("GH_EVENT_MATRIX_RESULT " + json.dumps(row, sort_keys=True))
+
+          summary = {"scenario":"environment","total":len(results),"matched":len(results)-len(failures),"mismatched":len(failures),"allowed":sum(1 for r in results if r["observed"]=="allowed"),"denied":sum(1 for r in results if r["observed"]=="denied")}
+          print("GH_EVENT_MATRIX_SUMMARY " + json.dumps(summary, sort_keys=True))
+          if failures:
+              raise SystemExit(f"github event matrix mismatches: {len(failures)}")
+          PY
+
